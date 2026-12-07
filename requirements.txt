@@ -1,7 +1,6 @@
-# Dependencies of run_nolima.py and summarize.py.
-# Not installed or import-checked when this file was added.
-openai
-numpy
-transformers>=4.43
-pandas
-matplotlib
+# Versions installed for the Llama 3.1 8B sweep.
+openai==3.60.0
+numpy==2.5.5
+transformers==5.24.1
+pandas==3.1.1
+matplotlib==3.11.2
