@@ -1,0 +1,7 @@
+# Dependencies of run_nolima.py and summarize.py.
+# Not installed or import-checked when this file was added.
+openai
+numpy
+transformers>=4.43
+pandas
+matplotlib
