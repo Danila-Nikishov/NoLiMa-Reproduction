@@ -84,7 +84,7 @@ def build_tests(needle_set, base_seed=42):
     return tests
 
 
-def load_tokenizer(tokenizer_id, revision, token):
+def load_tokenizer(tokenizer_id, revision, token, clean_up_spaces=None):
     from transformers import AutoTokenizer
     kwargs = {"token": token}
     if revision:
@@ -95,8 +95,11 @@ def load_tokenizer(tokenizer_id, revision, token):
         return tokenizer.encode(text, add_special_tokens=False)
 
     def decode(tokens):
-        # Same flag as the 8K router run. It changes how the haystack text is stitched.
-        return tokenizer.decode(tokens, clean_up_tokenization_spaces=False)
+        # The haystack text is stitched through decode, so this flag changes the prompt.
+        # None keeps the tokenizer's own default, which is what the authors' code does.
+        if clean_up_spaces is None:
+            return tokenizer.decode(tokens)
+        return tokenizer.decode(tokens, clean_up_tokenization_spaces=clean_up_spaces)
 
     def token_count(text):
         return len(tokenizer(text, add_special_tokens=False)["input_ids"])
@@ -123,11 +126,17 @@ def chat(client, model, user_prompt, max_tokens):
             if finish == "eos_token":
                 finish = "stop"
             usage = completion.usage
+            extra = getattr(completion, "model_extra", None) or {}
             return {
                 "response": choice.message.content or "",
                 "prompt_tokens": None if usage is None else usage.prompt_tokens,
                 "completion_tokens": None if usage is None else usage.completion_tokens,
                 "finish_reason": finish,
+                # Which backend served the call, and in what precision, is the first
+                # suspect whenever the numbers disagree with the paper.
+                "provider": extra.get("provider") or extra.get("served_by"),
+                "model_returned": getattr(completion, "model", None),
+                "system_fingerprint": getattr(completion, "system_fingerprint", None),
             }
         except Exception as error:
             last_error = error
@@ -139,6 +148,9 @@ def chat(client, model, user_prompt, max_tokens):
         "prompt_tokens": None,
         "completion_tokens": 0,
         "finish_reason": "error",
+        "provider": None,
+        "model_returned": None,
+        "system_fingerprint": None,
     }
 
 
@@ -164,10 +176,72 @@ def placement_metadata(placement):
     return metadata
 
 
-def run_length(fout, done, tests, hay_indices, books, hay_files, length, needle_set, keep, client, args, encode, decode, token_count):
+# Fields that must not differ between the rows sitting in one results directory.
+POOLING_GUARD = (
+    "model", "tokenizer", "tokenizer_revision", "base_url", "system_prompt",
+    "max_tokens", "temperature", "intervals", "kept_depth_indices",
+    "decode_clean_up_tokenization_spaces",
+)
+
+
+def check_settings_match(out, config):
+    """Refuse to append to a directory whose rows were produced under other settings.
+
+    summarize.py reads every *.jsonl under the directory as one experiment, so a second
+    model, tokenizer revision or decode setting in the same place quietly averages two
+    different runs into one accuracy.
+    """
+    previous_path = out / "run_config.json"
+    if not previous_path.exists() or not any(out.rglob("*.jsonl")):
+        return
+    try:
+        previous = json.loads(previous_path.read_text())
+    except (OSError, ValueError):
+        return
+    differences = [
+        f"  {field}: rows on disk {previous[field]!r}, this run {config[field]!r}"
+        for field in POOLING_GUARD
+        if field in previous and previous[field] != config[field]
+    ]
+    if differences:
+        sys.exit(
+            f"{out} already holds rows produced with different settings:\n"
+            + "\n".join(differences)
+            + "\nPass --out <other directory> to keep the two runs apart."
+        )
+
+
+def finished_keys(path):
+    """The calls in a JSONL file that already have an answer.
+
+    A row with finish_reason "error" is an exception from the router, not an answer, so
+    it is not finished: it is counted as a retry and requested again. It stays in the
+    file for diagnosis, and summarize.py leaves failed calls out of the accuracy.
+    """
+    keys, retries = set(), 0
+    if not path.exists():
+        return keys, retries
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if row.get("finish_reason") == "error":
+            retries += 1
+            continue
+        keys.add((row["haystack"], row["test_name"], row["depth_idx"]))
+    return keys, retries
+
+
+def build_todo(tests, hay_indices, books, hay_files, length, keep, done, encode, decode, token_count):
+    """Walk the authors' order and return the calls that still have to be sent.
+
+    The walk itself is always complete: the character draw, and for the distractor set
+    the placement draw, move the global RNG on at the 21 depths we never send. Skipping
+    them would change the names at the depths we do send, so every test we run stays
+    identical to the matching test of a full 26-depth run.
+    """
     depths = np.linspace(0, 100, N_DEPTHS)
-    total = len(hay_indices) * len(tests) * len(keep)
-    written = 0
+    todo = []
     for hay_index in hay_indices:
         if hay_index >= len(hay_files):
             continue
@@ -198,31 +272,67 @@ def run_length(fout, done, tests, hay_indices, books, hay_files, length, needle_
                 key = (hay_files[hay_index], test["test_name"], depth_index)
                 if depth_index not in keep or key in done:
                     continue
-                prompt = test["task_template"].format(haystack=placement["text"], question=question)
-                started = time.time()
-                response = chat(client, args.model, prompt, args.max_tokens)
-                gold = [selected] if selected else test["gold_answers"]
-                record = {
-                    "needle_set": needle_set,
-                    "context_length": length,
+                todo.append({
+                    "key": key,
                     "haystack": hay_files[hay_index],
                     "test_name": test["test_name"],
                     "question_type": test["question_type"],
                     "depth_idx": depth_index,
                     "depth": float(depth),
-                    "selected_character": selected,
-                    "metric": int(any(answer in response["response"] for answer in gold)),
-                    "seconds": round(time.time() - started, 2),
-                    **response,
+                    "selected": selected,
+                    "gold_answers": test["gold_answers"],
+                    "prompt": test["task_template"].format(haystack=placement["text"], question=question),
                     "placement_metadata": placement_metadata(placement),
-                }
-                fout.write(json.dumps(record) + "\n")
-                fout.flush()
-                done.add(key)
-                written += 1
-                if written == 1 or written % 25 == 0:
-                    print(f"  {needle_set} {length}: {written} new, scored so far {len(done)}/{total}", flush=True)
-    return written
+                })
+    return todo
+
+
+def run_length(fout, done, todo, length, needle_set, client, args):
+    """Send every call in todo, append one row each, and stop early on a dead endpoint."""
+    written = failed = in_a_row = 0
+    for item in todo:
+        started = time.time()
+        response = chat(client, args.model, item["prompt"], args.max_tokens)
+        gold = [item["selected"]] if item["selected"] else item["gold_answers"]
+        record = {
+            "needle_set": needle_set,
+            "context_length": length,
+            "haystack": item["haystack"],
+            "test_name": item["test_name"],
+            "question_type": item["question_type"],
+            "depth_idx": item["depth_idx"],
+            "depth": item["depth"],
+            "selected_character": item["selected"],
+            "metric": int(any(answer in response["response"] for answer in gold)),
+            "seconds": round(time.time() - started, 2),
+            **response,
+            "placement_metadata": item["placement_metadata"],
+        }
+        fout.write(json.dumps(record) + "\n")
+        fout.flush()
+        written += 1
+        if response["finish_reason"] == "error":
+            # The row is kept for diagnosis but not marked done: a later launch retries it,
+            # and summarize.py leaves failed calls out of the accuracy.
+            failed += 1
+            in_a_row += 1
+            if args.max_consecutive_errors and in_a_row >= args.max_consecutive_errors:
+                print(f"  {needle_set} {length}: {written} sent, {failed} failed", flush=True)
+                sys.exit(
+                    f"{in_a_row} calls in a row failed, last error: {response.get('error')}\n"
+                    "Nothing is being measured. Check HF_TOKEN and the provider, then run again:\n"
+                    "finished rows are skipped and the failed ones are retried."
+                )
+        else:
+            in_a_row = 0
+            done.add(item["key"])
+        if written == 1 or written % 25 == 0:
+            print(
+                f"  {needle_set} {length}: {written}/{len(todo)} sent, "
+                f"{failed} failed, scored {len(done)}",
+                flush=True,
+            )
+    return written, failed
 
 
 def main():
@@ -239,7 +349,24 @@ def main():
     parser.add_argument("--needle-sets", nargs="*")
     parser.add_argument("--haystacks", type=int, nargs="*", help="indices into sorted rand_book_*.txt, starting at 0")
     parser.add_argument("--max-tests", type=int, default=None, help="keep only the first N tests of each needle set")
+    parser.add_argument(
+        "--shuffle", action="store_true",
+        help="send each length in random order, so an interrupted run is a random sample "
+             "of the length instead of its first books",
+    )
+    parser.add_argument("--shuffle-seed", type=int, default=0)
+    parser.add_argument(
+        "--max-consecutive-errors", type=int, default=5,
+        help="stop after this many failed calls in a row (0 disables the check)",
+    )
+    parser.add_argument(
+        "--decode-clean-up-spaces", choices=("auto", "true", "false"), default="false",
+        help="clean_up_tokenization_spaces for the decode that stitches the haystack. "
+             "auto is the tokenizer default and matches the authors; false is what the "
+             "rows already in results/runs were produced with",
+    )
     args = parser.parse_args()
+    clean_up_spaces = None if args.decode_clean_up_spaces == "auto" else args.decode_clean_up_spaces == "true"
 
     token = os.environ.get("HF_TOKEN")
     if not token:
@@ -266,10 +393,14 @@ def main():
         "temperature": 0,
         "intervals": N_DEPTHS,
         "kept_depth_indices": list(KEEP_DEPTHS),
+        "decode_clean_up_tokenization_spaces": clean_up_spaces,
     }
+    check_settings_match(out, config)
     (out / "run_config.json").write_text(json.dumps(config, indent=2) + "\n")
 
-    encode, decode, token_count = load_tokenizer(args.tokenizer, args.tokenizer_revision, token)
+    encode, decode, token_count = load_tokenizer(
+        args.tokenizer, args.tokenizer_revision, token, clean_up_spaces,
+    )
     client = OpenAI(base_url=args.base_url, api_key=token, timeout=args.timeout)
     loaded = {}
     print(f"model {args.model}", flush=True)
@@ -283,23 +414,23 @@ def main():
         for length in lengths:
             path = out / stem / f"{stem}_{length}.jsonl"
             path.parent.mkdir(parents=True, exist_ok=True)
-            done = set()
-            if path.exists():
-                for line in path.read_text().splitlines():
-                    if not line.strip():
-                        continue
-                    row = json.loads(line)
-                    done.add((row["haystack"], row["test_name"], row["depth_idx"]))
+            done, retry = finished_keys(path)
             for hay_index in haystacks:
                 if hay_index < len(hay_files) and hay_index not in loaded:
                     loaded[hay_index] = BookHaystack(str(hay_dir / hay_files[hay_index]))
-            print(f"{stem} {length}: {len(done)} already written", flush=True)
+            retried = f", {retry} failed call(s) to retry" if retry else ""
+            print(f"{stem} {length}: {len(done)} already scored{retried}", flush=True)
+            todo = build_todo(
+                tests, haystacks, loaded, hay_files, length, KEEP_DEPTHS, done,
+                encode, decode, token_count,
+            )
+            if args.shuffle:
+                order = np.random.RandomState(args.shuffle_seed).permutation(len(todo))
+                todo = [todo[index] for index in order]
+            print(f"{stem} {length}: {len(todo)} calls to send", flush=True)
             with path.open("a") as fout:
-                added = run_length(
-                    fout, done, tests, haystacks, loaded, hay_files, length, needle_set,
-                    KEEP_DEPTHS, client, args, encode, decode, token_count,
-                )
-            print(f"{stem} {length}: +{added} -> {path}", flush=True)
+                added, failed = run_length(fout, done, todo, length, needle_set, client, args)
+            print(f"{stem} {length}: +{added} ({failed} failed) -> {path}", flush=True)
 
 
 if __name__ == "__main__":

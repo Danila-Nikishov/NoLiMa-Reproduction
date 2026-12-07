@@ -6,6 +6,12 @@ Course project for the Research Seminar "Number-Theoretic and Algebraic Methods 
 **Code and data:** https://github.com/adobe-research/NoLiMa · https://huggingface.co/datasets/amodaresi/NoLiMa
 **Slot:** 30 November 2026 (Monday), seminar at 18:10 MSK. 20 minutes of talk + 10 minutes of questions. Both speak. Grades are individual.
 
+## Status, 30 Nov 12:30
+
+- Overnight run ([kaggle.com/code/godofrussia/nolima](https://www.kaggle.com/code/godofrussia/nolima), 8.3 h): 1K / 2K / 4K = 65.6 / 55.9 / 46.3 against 65.7 / 54.4 / 44.1 in the paper, all inside the 95% intervals. Base score 76.3 (76.7 in the paper), effective length 1K.
+- **8K = 0% is not a result:** every 8K call ran out of CUDA memory on the T4s (empty answer, 0.1 s per test). In the talk, 8K is presented as "it did not fit in a T4's memory". No rerun — there was no time; the chunked-prefill version is ready in `kaggle_nolima/nolima_8k_rerun.ipynb`.
+- Deck on the HSE template: `NoLiMa_talk_HSE.pptx` (Google Drive → open in Google Slides). The script is `TALK_SCRIPT.md`, numbered for this deck.
+
 ## Claim under test
 
 Table 3, Llama 3.1 8B row (`meta-llama/Llama-3.1-8B-Instruct`):
