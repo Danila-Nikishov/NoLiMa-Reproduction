@@ -68,5 +68,6 @@
     13,
     19,
     25
-  ]
+  ],
+  "decode_clean_up_tokenization_spaces": false
 }

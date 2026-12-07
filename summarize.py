@@ -1,7 +1,14 @@
-"""Turn a NoLiMa JSONL run into tables, summary.md, and a plot against Table 3.
+"""Turn a NoLiMa JSONL run into tables, summary.md, and plots against Table 3.
 
 Reads every *.jsonl under --runs, including nested directories.
 run_nolima.py writes those files under results/runs.
+
+Two rules decide what the numbers mean here. A failed API call is reported and then
+left out, because an exception from the router is not an answer from the model. And
+every interval resamples question-needle pairs rather than rows: the rows of one pair
+(five books x five depths) share a needle and a latent link, so they are not
+independent draws. The Wilson interval over rows is still reported next to it, for
+comparison only.
 """
 import argparse
 import glob
@@ -12,6 +19,7 @@ import os
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 
 PAPER = {250: None, 500: None, 1000: 65.7, 2000: 54.4, 4000: 44.1, 8000: 31.9}
@@ -20,6 +28,10 @@ PAPER_BASE = 76.7
 PAPER_ONEHOP = {1000: 75.7, 2000: 69.3, 4000: 60.7, 8000: 49.6}
 PAPER_TWOHOP = {1000: 53.4, 2000: 36.0, 4000: 23.6, 8000: 10.0}
 TICK_NAMES = {250: "250", 500: "500", 1000: "1K", 2000: "2K", 4000: "4K", 8000: "8K", 16000: "16K", 32000: "32K"}
+# One scored call is identified by this tuple. Two rows with the same tuple are the
+# same test run twice, which happens when two sweeps write into one directory.
+ROW_KEY = ["needle_set", "context_length", "haystack", "test_name", "depth_idx"]
+BOOTSTRAP_DRAWS = 20000
 
 
 def to_md(frame):
@@ -29,15 +41,59 @@ def to_md(frame):
         return "```\n" + frame.to_string() + "\n```"
 
 
+def wilson(correct, n, z=1.96):
+    if n == 0:
+        return float("nan"), float("nan")
+    proportion = correct / n
+    denominator = 1 + z * z / n
+    center = (proportion + z * z / (2 * n)) / denominator
+    half = z * math.sqrt(proportion * (1 - proportion) / n + z * z / (4 * n * n)) / denominator
+    return max(0.0, 100 * (center - half)), min(100.0, 100 * (center + half))
+
+
+def pair_bootstrap(group, draws=BOOTSTRAP_DRAWS, seed=0):
+    """95% interval that resamples question-needle pairs instead of rows.
+
+    A pair contributes up to 25 rows that share a needle, a question and the latent
+    link the model has to follow, so they rise and fall together. Counting them as
+    1,450 independent coin flips makes the interval about three times too narrow, and
+    the whole verdict of this project is whether the paper's number falls inside it.
+    """
+    per_pair = group.groupby("test_name").metric.agg(["sum", "count"])
+    correct = per_pair["sum"].to_numpy(dtype=float)
+    counts = per_pair["count"].to_numpy(dtype=float)
+    if len(counts) < 2:
+        return float("nan"), float("nan")
+    index = np.random.default_rng(seed).integers(0, len(counts), size=(draws, len(counts)))
+    means = correct[index].sum(axis=1) / counts[index].sum(axis=1)
+    return 100 * float(np.quantile(means, 0.025)), 100 * float(np.quantile(means, 0.975))
+
+
+def both_intervals(group):
+    """(ci_low, ci_high, wilson_low, wilson_high) for one cell of a table.
+
+    ci_* is the interval over pairs, and it is the one every figure and every verdict
+    uses. wilson_* is kept alongside so the two can be compared in the report.
+    """
+    correct, n = int(group.metric.sum()), len(group)
+    wilson_low, wilson_high = wilson(correct, n)
+    ci_low, ci_high = pair_bootstrap(group)
+    return ci_low, ci_high, wilson_low, wilson_high
+
+
 def proportion_table(frame, keys):
     rows = []
     for key, group in frame.groupby(keys, observed=True):
         if not isinstance(key, tuple):
             key = (key,)
         correct, n = int(group.metric.sum()), len(group)
-        low, high = wilson(correct, n)
+        ci_low, ci_high, wilson_low, wilson_high = both_intervals(group)
         row = dict(zip(keys, key))
-        row.update({"length": int(row["context_length"]), "n": n, "acc": 100 * correct / n, "ci_low": low, "ci_high": high})
+        row.update({
+            "length": int(row["context_length"]), "n": n, "acc": 100 * correct / n,
+            "ci_low": ci_low, "ci_high": ci_high,
+            "wilson_low": wilson_low, "wilson_high": wilson_high,
+        })
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -64,50 +120,91 @@ def errorbar(axis, group, **kwargs):
     )
 
 
-def wilson(correct, n, z=1.96):
-    if n == 0:
-        return float("nan"), float("nan")
-    proportion = correct / n
-    denominator = 1 + z * z / n
-    center = (proportion + z * z / (2 * n)) / denominator
-    half = z * math.sqrt(proportion * (1 - proportion) / n + z * z / (4 * n * n)) / denominator
-    return max(0.0, 100 * (center - half)), min(100.0, 100 * (center + half))
+def read_rows(runs):
+    records = []
+    for path in sorted(glob.glob(os.path.join(runs, "**", "*.jsonl"), recursive=True)):
+        with open(path) as handle:
+            records.extend(json.loads(line) for line in handle if line.strip())
+    return records
+
+
+def clean(frame):
+    """Drop failed calls and duplicate rows. Returns the frame and notes for the report."""
+    notes = []
+    failed_by_group = {}
+    if "finish_reason" in frame.columns:
+        failed = frame[frame.finish_reason == "error"]
+        if len(failed):
+            failed_by_group = failed.groupby(["needle_set", "context_length"]).size().to_dict()
+            notes.append(
+                f"**{len(failed)} of {len(frame)} calls failed** (`finish_reason = error`) and are "
+                "left out of every number below: a failed call is not a wrong answer. Run the "
+                "sweep again to retry them; finished rows are not requested twice."
+            )
+        frame = frame[frame.finish_reason != "error"]
+    duplicates = int(frame.duplicated(subset=ROW_KEY).sum())
+    if duplicates:
+        notes.append(
+            f"**{duplicates} duplicate rows** (same needle set, length, book, pair and depth) "
+            "were collapsed to the last one of each. Two sweeps wrote into this directory."
+        )
+        frame = frame.drop_duplicates(subset=ROW_KEY, keep="last")
+    return frame.copy(), notes, failed_by_group
 
 
 def main():
-    parser = argparse.ArgumentParser(description="NoLiMa tables and plot against the paper")
+    parser = argparse.ArgumentParser(description="NoLiMa tables and plots against the paper")
     parser.add_argument("--runs", required=True, help="directory of *.jsonl files")
     parser.add_argument("--out", required=True, help="where to write summary.md, csv, and png")
     args = parser.parse_args()
     os.makedirs(args.out, exist_ok=True)
 
-    records = []
-    for path in sorted(glob.glob(os.path.join(args.runs, "**", "*.jsonl"), recursive=True)):
-        with open(path) as handle:
-            records.extend(json.loads(line) for line in handle if line.strip())
+    records = read_rows(args.runs)
     if not records:
         print("no results yet")
         return
 
-    frame = pd.DataFrame(records)
-    frame.to_csv(os.path.join(args.out, "all_tests.csv"), index=False)
+    raw = pd.DataFrame(records)
+    raw.to_csv(os.path.join(args.out, "all_tests.csv"), index=False)
+    frame, notes, failed_by_group = clean(raw)
+    if frame.empty:
+        print(f"all {len(raw)} calls in these files failed, so there is nothing to score")
+        return
+
     lines = ["# NoLiMa results, Llama 3.1 8B Instruct", ""]
+    if notes:
+        lines += notes + [""]
+
+    # A length is complete when it holds as many rows as the fullest length of the same
+    # needle set. Without --shuffle an interrupted sweep stops book by book, so a short
+    # length is then a prefix of the books rather than a random sample of them.
+    group_sizes = frame.groupby(["needle_set", "context_length"]).size()
+    fullest = {name: int(value) for name, value in group_sizes.groupby("needle_set").max().items()}
 
     rows = []
     for (needle_set, length), group in frame.groupby(["needle_set", "context_length"]):
         correct, n = int(group.metric.sum()), len(group)
-        low, high = wilson(correct, n)
+        ci_low, ci_high, wilson_low, wilson_high = both_intervals(group)
         paper = PAPER.get(int(length)) if needle_set == "needle_set.json" else None
+        if "provider" in group.columns:
+            providers = sorted({str(value) for value in group.provider.dropna().unique()})
+        else:
+            providers = []
         rows.append({
             "needle_set": needle_set,
             "length": int(length),
             "n": n,
+            "pairs": group.test_name.nunique(),
             "haystacks": group.haystack.nunique(),
+            "complete": n >= fullest[needle_set],
             "acc": 100 * correct / n,
-            "ci_low": low,
-            "ci_high": high,
+            "ci_low": ci_low,
+            "ci_high": ci_high,
+            "wilson_low": wilson_low,
+            "wilson_high": wilson_high,
             "paper": paper,
-            "errors": int((group.finish_reason == "error").sum()),
+            "errors": int(failed_by_group.get((needle_set, int(length)), 0)),
+            "providers": ", ".join(providers) or "not recorded",
             "truncated": int((group.finish_reason == "length").sum()),
             "mean_prompt_tokens": group.prompt_tokens.mean(),
             "sec_per_test": group.seconds.mean(),
@@ -117,8 +214,9 @@ def main():
     lines += [
         "## Accuracy by context length",
         "",
-        "| needle set | length | n tests | haystacks | ours, % | 95% Wilson CI | paper, % | paper inside CI? |",
-        "|---|---|---|---|---|---|---|---|",
+        "| needle set | length | n tests | pairs | haystacks | rows | ours, % | "
+        "95% CI, pairs | 95% CI, rows | paper, % | paper inside CI? |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in accuracy.itertuples():
         if row.paper is None or pd.isna(row.paper):
@@ -127,10 +225,39 @@ def main():
             inside = "yes" if row.ci_low <= row.paper <= row.ci_high else "no"
             paper = f"{row.paper}"
         lines.append(
-            f"| {row.needle_set} | {row.length} | {row.n} | {row.haystacks} | {row.acc:.1f} | "
-            f"[{row.ci_low:.1f}, {row.ci_high:.1f}] | {paper} | {inside} |"
+            f"| {row.needle_set} | {row.length} | {row.n} | {row.pairs} | {row.haystacks} | "
+            f"{'all' if row.complete else 'partial'} | {row.acc:.1f} | "
+            f"[{row.ci_low:.1f}, {row.ci_high:.1f}] | [{row.wilson_low:.1f}, {row.wilson_high:.1f}] | "
+            f"{paper} | {inside} |"
         )
-    lines.append("")
+    lines += [
+        "",
+        f"The verdict column and every error bar use the interval over pairs "
+        f"({BOOTSTRAP_DRAWS:,} bootstrap draws resampling the question-needle pairs). The row "
+        "interval is the Wilson interval over all rows and is shown only for comparison: it "
+        "assumes the rows are independent, which they are not.",
+        "",
+    ]
+    partial = accuracy[~accuracy.complete]
+    if len(partial):
+        lines += [
+            "Lengths marked `partial` are missing rows. Without `--shuffle` the sweep walks book "
+            "by book, so what is on disk is then the first books of that length rather than a "
+            "random sample of it: "
+            + ", ".join(
+                f"{row.needle_set} {row.length} ({row.n} of {fullest[row.needle_set]} rows, "
+                f"{row.haystacks} book(s))"
+                for row in partial.itertuples()
+            )
+            + ".",
+            "",
+        ]
+
+    bookkeeping = accuracy[[
+        "needle_set", "length", "n", "errors", "truncated", "providers",
+        "mean_prompt_tokens", "sec_per_test",
+    ]].set_index(["needle_set", "length"])
+    lines += ["## Run bookkeeping", "", to_md(bookkeeping.round(1)), ""]
 
     main_rows = frame[frame.needle_set == "needle_set.json"]
     if len(main_rows) and {1000, 8000} <= set(main_rows.context_length):
@@ -140,7 +267,7 @@ def main():
         at_8k = same[same.context_length == 8000].metric.mean() * 100
         lines += [
             f"**Same tests, {first_haystack}:** 1K = {at_1k:.1f}%, 8K = {at_8k:.1f}%, "
-            f"ratio 8K/1K = {at_8k / at_1k:.2f} (paper: 65.7 → 31.9, ratio 0.49).",
+            f"ratio 8K/1K = {at_8k / at_1k:.2f} (paper: 65.7 -> 31.9, ratio 0.49).",
             "",
         ]
 
@@ -153,7 +280,7 @@ def main():
         our_base = base
         lines += [
             f"**Base score** (per pair: mean over haystacks, max over 250/500/1K; then mean): {base:.1f} "
-            f"(paper {PAPER_BASE}); threshold 0.85 × base = {0.85 * base:.1f}.",
+            f"(paper {PAPER_BASE}); threshold 0.85 x base = {0.85 * base:.1f}.",
             "",
         ]
         long_enough = [
@@ -185,14 +312,18 @@ def main():
         wide = orders.pivot(index="length", columns="order", values="acc")
         lines += ["## Default vs inverted order, %", "", to_md(wide.round(1)), ""]
 
-    wrong = frame[(frame.metric == 0) & (frame.needle_set == "needle_set.json") & (frame.context_length == 8000)].head(8)
-    lines += ["## Examples of wrong answers at 8K", ""]
-    for row in wrong.itertuples():
-        lines.append(
-            f"- `{row.test_name}`, depth {row.depth:.0f}%, gold **{row.selected_character}** → "
-            f"model: {row.response.strip()[:150]!r}"
-        )
-    lines.append("")
+    if len(main_rows):
+        # The longest length on disk, so this section also works before 8K is finished.
+        longest = int(main_rows.context_length.max())
+        wrong = main_rows[(main_rows.metric == 0) & (main_rows.context_length == longest)].head(8)
+        lines += [f"## Examples of wrong answers at {longest} tokens", ""]
+        for row in wrong.itertuples():
+            lines.append(
+                f"- `{row.test_name}`, depth {row.depth:.0f}%, gold **{row.selected_character}** -> "
+                f"model: {row.response.strip()[:150]!r}"
+            )
+        lines.append("")
+
     text = "\n".join(lines)
     with open(os.path.join(args.out, "summary.md"), "w") as handle:
         handle.write(text)
@@ -221,12 +352,8 @@ def main():
     }
     main_accuracy = accuracy[accuracy.needle_set == "needle_set.json"]
     for needle_set, group in main_accuracy.groupby("needle_set"):
-        axis.errorbar(
-            group.length,
-            group.acc,
-            yerr=[group.acc - group.ci_low, group.ci_high - group.acc],
-            fmt="s-",
-            capsize=3,
+        errorbar(
+            axis, group, fmt="s-",
             color=colors.get(needle_set, "gray"),
             label=names.get(needle_set, needle_set),
         )
@@ -248,7 +375,7 @@ def main():
     measured = set(int(length) for length in main_accuracy.length)
     measured.update(length for length, score in PAPER.items() if score is not None)
     style_length_axis(axis, measured)
-    axis.set(title="Llama 3.1 8B on NoLiMa (95% CI)")
+    axis.set(title="Llama 3.1 8B on NoLiMa (95% CI over pairs)")
     axis.legend(fontsize=7)
     figure.tight_layout()
     figure.savefig(os.path.join(args.out, "accuracy_vs_length.png"), dpi=160)
@@ -285,7 +412,7 @@ def main():
                 label=names.get(needle_set, needle_set),
             )
         style_length_axis(axis, ablation_lengths)
-        axis.set(title="Literal match and distractor (95% CI)")
+        axis.set(title="Literal match and distractor (95% CI over pairs)")
         axis.legend(fontsize=8)
         figure.tight_layout()
         figure.savefig(os.path.join(args.out, "literal_match.png"), dpi=160)
