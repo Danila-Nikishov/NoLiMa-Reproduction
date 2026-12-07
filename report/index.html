@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reproducing NoLiMa for Llama 3.1 8B</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,620&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #f3efe4;
+    --ink: #1c1914;
+    --muted: #5e584e;
+    --line: #d8d0c2;
+    --rule: #1c1914;
+    --accent: #8f2d22;
+    --row: #e7f0ea;
+    --placeholder: #8a8174;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--paper); }
+  body {
+    margin: 0;
+    color: var(--ink);
+    font-family: "Source Sans 3", "Segoe UI", sans-serif;
+    font-size: 1.05rem;
+    line-height: 1.55;
+  }
+  .sheet {
+    max-width: 44rem;
+    margin: 0 auto;
+    padding: 3.5rem 1.4rem 5rem;
+  }
+  header { border-top: 3px solid var(--ink); padding-top: 1.4rem; }
+  .kicker {
+    margin: 0 0 0.8rem;
+    font-size: 0.78rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--accent);
+    font-weight: 600;
+  }
+  h1 {
+    margin: 0;
+    font-family: Fraunces, Georgia, serif;
+    font-weight: 500;
+    font-size: 2.7rem;
+    line-height: 1.05;
+    letter-spacing: -0.03em;
+  }
+  .byline { margin: 1rem 0 0; font-size: 1.05rem; }
+  .course { margin: 0.15rem 0 0; color: var(--muted); font-style: italic; }
+  .mode {
+    margin: 1.2rem 0 0;
+    padding-left: 0.9rem;
+    border-left: 3px solid var(--accent);
+    color: var(--muted);
+  }
+  h2 {
+    margin: 2.2rem 0 0.6rem;
+    font-family: Fraunces, Georgia, serif;
+    font-weight: 500;
+    font-size: 1.55rem;
+    letter-spacing: -0.02em;
+  }
+  h3 {
+    margin: 1.3rem 0 0.3rem;
+    font-size: 0.78rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+  p { margin: 0.7rem 0; }
+  .placeholder {
+    background: #efe6d4;
+    border-left: 3px solid var(--accent);
+    padding: 0.7rem 0.9rem;
+    font-style: italic;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 1rem 0 0.4rem;
+    font-size: 0.92rem;
+    font-variant-numeric: tabular-nums;
+  }
+  th {
+    text-align: left;
+    font-weight: 600;
+    font-size: 0.75rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    border-bottom: 1.5px solid var(--rule);
+    padding: 0.35rem 0.4rem 0.45rem 0;
+  }
+  td {
+    padding: 0.42rem 0.4rem 0.42rem 0;
+    border-bottom: 1px solid var(--line);
+    vertical-align: baseline;
+  }
+  tr.done td { background: var(--row); }
+  td.tbd { color: var(--placeholder); font-style: italic; }
+  caption {
+    caption-side: bottom;
+    text-align: left;
+    color: var(--muted);
+    font-size: 0.88rem;
+    padding-top: 0.45rem;
+  }
+  code, .mono { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 0.88em; }
+  footer {
+    margin-top: 2.5rem;
+    padding-top: 0.8rem;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 0.88rem;
+  }
+  @media print {
+    html { background: white; }
+    .sheet { max-width: none; padding: 0; }
+    a { color: inherit; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+<article class="sheet">
+  <header>
+    <p class="kicker">Reproduction report · draft while the sweep is running</p>
+    <h1>Reproducing NoLiMa for Llama 3.1 8B</h1>
+    <p class="byline">Mochalov Ilia and Nikishov Danila</p>
+    <p class="course">Research Seminar "Number-Theoretic and Algebraic Methods in Data Analysis"</p>
+    <p class="mode">Mode: agent-assisted. The agent wrote the runner, the summary, and this report. We set the claim and checked it against the paper. The mode is declared in <code>proposal.md</code>.</p>
+  </header>
+
+  <h2>1. Scope of reproducibility</h2>
+  <p>We test one row of Table 3 in Modarressi et al., <em>NoLiMa: Long-Context Evaluation Beyond Literal Matching</em> (ICML 2025, arXiv:2502.05167v3). For Llama 3.1 8B Instruct the paper reports a base score of 76.7, then 65.7 at 1K, 54.4 at 2K, 44.1 at 4K, and 31.9 at 8K. The effective length, the longest context still at or above 85% of the base score, is 1K. The claim is that accuracy falls as the context grows once the question and the relevant sentence share almost no words.</p>
+  <p>The claim is reproduced only if our drop from 1K to 8K, on the same 58 question–needle pairs, has the same direction and a similar size, with the base score near 76.7. A documented mismatch is an acceptable outcome. This draft reports only calls that had finished when the page was written. Unfinished comparisons are marked as not yet run.</p>
+
+  <h2>2. Methodology</h2>
+  <h3>Model, data, and prompt</h3>
+  <p>The model string is <code>meta-llama/Llama-3.1-8B-Instruct:deepinfra</code>, called through the OpenAI-compatible Hugging Face router at <code>https://router.huggingface.co/v1</code>. Decoding is requested as greedy (<code>temperature=0</code>) with at most 192 new tokens. The system string is “You are a helpful assistant”. The user prompt is the non-chain-of-thought template in Appendix C, copied from the released needle-set files. A prediction is correct when the reply contains the drawn character name. No API seed is sent.</p>
+  <p>Needle text is built by the authors’ <code>BookHaystack</code> in <code>src/book_haystack.py</code>. Haystacks are the five released files <code>rand_book_1.txt</code> through <code>rand_book_5.txt</code>, in sorted order. Length is measured with the tokenizer <code>unsloth/Llama-3.1-8B-Instruct</code> at revision <code>4699cc75</code>, with special tokens left off. The nominal length is the haystack window. The needle is inserted into that window, so the prompt is slightly longer.</p>
+  <h3>Design and seeds</h3>
+  <p>The main set has 58 question–needle pairs. The character is drawn at all 26 author depths. We score five: indices 0, 6, 13, 19, and 25 of <code>np.linspace(0, 100, 26)</code>, which are 0%, 24%, 52%, 76%, and 100%. Before those draws the seed is <code>42 + int(group_id[:4]) + haystack_index</code>. Groups <code>0401</code> and <code>0401Inv</code> share a group seed. This formula is in the authors’ <code>run_tests.py</code>. The paper does not print it.</p>
+  <p>The same command also scores the direct set (28 pairs) and the distractor set (58 pairs), both at 1K and 8K, on all five books. A distractor is one neutral sentence that names the place in the question and sits at least 20% of the context away from the needle. That is Section 4.4.4 and Appendix D. We do not run multiple choice, chain-of-thought, NoLiMa-Hard, 16K, or 32K. The default matrix is 8,700 main calls, 1,400 direct calls, and 2,900 distractor calls: 13,000 in total.</p>
+  <h3>Compute</h3>
+  <p>There is no local GPU. Placement is CPU work. Generation is one remote call at a time. As of 03:29 UTC+3 on 7 December 2026, 2,898 of 13,000 calls had been written. Calls at 250 and 500 tokens took about 0.49 s and 0.51 s. By 03:32 the 1K file had started, at about 0.65 s per call. The tools are Cursor in agent mode (Grok 4.7), Python 3.12, the <code>openai</code> client, NumPy, and <code>transformers</code> for the tokenizer only.</p>
+  <h3>Where this run leaves the paper</h3>
+  <p>Besides five depths instead of 26, the sweep stops at 8K, so 16K and 32K are absent. Direct and distractor items run only at 1K and 8K. Figure 5 of the paper uses 1K through 8K, and Table 6 reports direct questions at 8K through 32K, both on other models. Open models in Appendix B were served with vLLM from the Hugging Face weights. We call DeepInfra and slice text with the Unsloth tokenizer named above.</p>
+  <p>The base score, once 250, 500, and 1K are closed, follows Section 4.3. For each question–needle pair, average the metric over haystacks and scored depths, take the maximum of the 250, 500, and 1K averages, then average those maxima. The effective length is the longest tested length still at or above 85% of that base score.</p>
+
+  <h2>3. Results</h2>
+  <p>The 250-token row is closed: 1,450 calls, five books, five depths, 58 pairs, zero API errors. The paper does not publish 250 on its own. It uses 250 only inside the base score. At the same snapshot the 500-token file had 1,448 of 1,450 rows, so that cell stays empty. Raw rows: <code>results/runs/needle_set/needle_set_250.jsonl</code>.</p>
+  <table>
+    <thead>
+      <tr><th>Length</th><th>Paper</th><th>Ours</th><th>95% Wilson</th><th>n</th></tr>
+    </thead>
+    <tbody>
+      <tr class="done"><td>250</td><td>not reported alone</td><td>63.0</td><td>[60.4, 65.4]</td><td>1,450</td></tr>
+      <tr><td>500</td><td class="tbd">not yet run</td><td class="tbd">not yet run</td><td class="tbd">not yet run</td><td class="tbd">not yet run</td></tr>
+      <tr><td>1K</td><td>65.7</td><td class="tbd">not yet run</td><td class="tbd">not yet run</td><td class="tbd">not yet run</td></tr>
+      <tr><td>2K</td><td>54.4</td><td class="tbd">not yet run</td><td class="tbd">not yet run</td><td class="tbd">not yet run</td></tr>
+      <tr><td>4K</td><td>44.1</td><td class="tbd">not yet run</td><td class="tbd">not yet run</td><td class="tbd">not yet run</td></tr>
+      <tr><td>8K</td><td>31.9</td><td class="tbd">not yet run</td><td class="tbd">not yet run</td><td class="tbd">not yet run</td></tr>
+      <tr><td>base</td><td>76.7</td><td class="tbd">not yet run</td><td class="tbd">not yet run</td><td class="tbd">not yet run</td></tr>
+    </tbody>
+    <caption>Table 1. Main needle set. The seed for every row is the formula in Section 2. The base score needs finished 250, 500, and 1K files. Rebuild this comparison with <code>python reproduce.py</code>.</caption>
+  </table>
+  <p>Direct questions, distractor questions, the plot, the one-hop / two-hop split, the effective length, and the 8K/1K ratio: not yet run. The paper’s 8K/1K ratio is 31.9 / 65.7 = 0.49.</p>
+  <p class="placeholder">Conclusion placeholder. Do not claim that the drop is reproduced or refuted until 1K and 8K are both closed and the Wilson intervals are filled in Table 1. The 250-token score of 63.0% sits under the paper’s base score, but the base score may still come from 500 or 1K.</p>
+
+  <h2>4. What was easy, and what was difficult</h2>
+  <p>The authors publish the needle sets, the five shuffled haystacks, the placement code, the prompt, and the contains metric. <code>BookHaystack</code> was copied unchanged.</p>
+  <p>The difficult part is serving Llama 3.1 8B the way the paper did. Appendix B says open-weight models were run with vLLM. Those weights are gated, and a vLLM server is outside the machines we used, so the run goes through a hosted router. We cannot yet say whether that host treats temperature 0 as true greedy decoding.</p>
+
+  <h2>5. Agent audit</h2>
+  <p>Cursor was used in agent mode, with Grok 4.7. The proposal records the mode as agent-assisted: the agent writes, and we direct and verify. An earlier draft of this report said agent-first. That label was too strong. We chose the claim, required all five books on every needle set, and asked for this check against the paper.</p>
+  <p><strong>What the agent got wrong.</strong> The first runner scored the direct and distractor sets on one book. That was corrected before this sweep. An early draft of the loop treated a list of book indices as the book objects. That was fixed before any call was sent. The upstream README was left in <code>src/</code> as if its vLLM instructions applied here. A suggested one-test command was easy to misread, because omitting one flag expands the job to every set. The first report was a plain PDF. This page replaces it.</p>
+  <p><strong>What we fixed by hand.</strong> We have not edited the runner by hand. The manual step on the critical path was exporting the API token and launching <code>python run_nolima.py</code>. The repository had no commits when this page was written, so a later hand edit would not show up in history until the commit series that accompanies this draft.</p>
+  <p><strong>What we could not verify.</strong> That DeepInfra’s temperature 0 matches vLLM greedy decoding. That the pinned Unsloth tokenizer matches the paper’s tokenizer on these books. Anything at 16K or 32K. The summary plot. Whether every line of the runner is untouched by hand.</p>
+
+  <h2>6. Discussion</h2>
+  <p>There is no finished gap yet. The closed 250-token accuracy is 63.0%, interval [60.4, 65.4]. The paper’s base score of 76.7 is a maximum over 250, 500, and 1K, so this single length neither confirms nor rejects the row. None of the hypotheses has been tested.</p>
+  <p><strong>H1.</strong> The hosted model is not the paper’s vLLM greedy decode. Test: rerun the closed 250-token prompts on a local vLLM server of <code>meta-llama/Llama-3.1-8B-Instruct</code> and compare the 1,450 answer strings. Not tested.</p>
+  <p><strong>H2.</strong> Five depths are a noisy subset of the paper’s 26. Test: on one finished length, score the other 21 depths for one book and see whether the five-depth mean moves outside its Wilson interval. Not tested.</p>
+  <p><strong>H3.</strong> Sorted haystack order changes the seed relative to the authors’ <code>os.listdir</code> order, so the character names differ. Test: replay the draws under both orders and count how many of the 1,450 items change name. Not tested.</p>
+  <p class="placeholder">Gap conclusion placeholder. Fill this only after Table 1 has 1K and 8K, and after at least one of H1–H3 has a result. State which hypothesis survived.</p>
+
+  <h2>7. Communication with the authors</h2>
+  <p>We have not written to the authors. There is no email, issue, or reply to archive.</p>
+  <p class="placeholder">Exchange placeholder. If we write, record the date, the question, and the answer here, in the style of the ML Reproducibility Challenge.</p>
+
+  <h3>Borrowed code</h3>
+  <p><code>src/book_haystack.py</code> is the authors’ file, under the Adobe Research license, from github.com/adobe-research/NoLiMa. The function that turns a needle-set file into question–needle pairs follows their <code>evaluation/run_tests.py</code>, including the seed. The prompt, the character pools, and the three needle sets are theirs. <code>summarize.py</code>, <code>run_nolima.py</code> apart from that assembly, <code>reproduce.py</code>, the root README, and this page were written for this project. The PDF in <code>paper/</code> is the authors’ v3 manuscript.</p>
+  <p>One command rebuilds the comparison table and the plot from the raw JSONL, and continues the sweep when a token is set and a sweep is not already running:</p>
+  <p><code>python reproduce.py</code></p>
+  <p>It writes <code>results/summary/summary.md</code>, the CSV files, and <code>accuracy_vs_length.png</code>.</p>
+
+  <footer>Snapshot of the closed 250-token run: 7 December 2026, 03:29 UTC+3. Later lengths in Table 1 are intentionally blank.</footer>
+</article>
+</body>
+</html>
